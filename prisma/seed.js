@@ -25,7 +25,18 @@ async function main () {
       priorityQueue: true
     }
   })
-  console.log('seeded: qf_dev_free, qf_dev_pro')
+  await prisma.apiKey.upsert({
+    where: { key: 'qf_dev_queued' },
+    update: { tpmLimit: 1_500, priority: 5, priorityQueue: true },
+    create: {
+      key: 'qf_dev_queued',
+      name: 'dev-queued',
+      tpmLimit: 1_500,
+      priority: 5,
+      priorityQueue: true
+    }
+  })
+  console.log('seeded: qf_dev_free, qf_dev_pro, qf_dev_queued')
 }
 
 main().finally(() => prisma.$disconnect())

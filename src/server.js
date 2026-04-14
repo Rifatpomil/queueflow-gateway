@@ -3,10 +3,13 @@
 const Fastify = require('fastify')
 const proxy = require('@fastify/http-proxy')
 const config = require('./config')
-const { register, rateLimitRejections, tokensCounter } = require('./metrics')
+const { register, rateLimitRejections, tokensCounter, queueWait } = require('./metrics')
 const { lookupApiKey } = require('./auth')
 const { consume } = require('./limiter')
+const { enqueueAndWait } = require('./queue')
 const { countMessageTokens } = require('./tokens')
+
+const QUEUE_TIMEOUT_MS = Number(process.env.QUEUE_TIMEOUT_MS || 30_000)
 
 async function build () {
   const app = Fastify({ logger: { level: config.logLevel } })
@@ -51,13 +54,30 @@ async function build () {
       reply.header('x-ratelimit-limit', apiKey.tpmLimit)
       reply.header('x-ratelimit-remaining', Math.max(0, remaining))
       if (!allowed) {
-        rateLimitRejections.inc({ api_key_id: apiKey.id })
-        reply.header('retry-after-ms', retryAfterMs)
-        return reply.code(429).send({
-          error: 'rate_limit_exceeded',
-          retryAfterMs,
-          remaining
-        })
+        if (apiKey.priorityQueue) {
+          const r = await enqueueAndWait({
+            apiKeyId: apiKey.id,
+            tokens: tokensToReserve,
+            capacity: apiKey.tpmLimit,
+            priority: apiKey.priority,
+            timeoutMs: QUEUE_TIMEOUT_MS
+          })
+          queueWait.observe({ priority: String(apiKey.priority) }, r.waitMs)
+          reply.header('x-queue-wait-ms', r.waitMs)
+          if (!r.allowed) {
+            rateLimitRejections.inc({ api_key_id: apiKey.id })
+            return reply.code(504).send({ error: 'queue_timeout', waitedMs: r.waitMs })
+          }
+          request.qf.queueWaitMs = r.waitMs
+        } else {
+          rateLimitRejections.inc({ api_key_id: apiKey.id })
+          reply.header('retry-after-ms', retryAfterMs)
+          return reply.code(429).send({
+            error: 'rate_limit_exceeded',
+            retryAfterMs,
+            remaining
+          })
+        }
       }
 
       if (config.openaiApiKey) {
