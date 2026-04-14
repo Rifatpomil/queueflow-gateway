@@ -3,7 +3,10 @@
 const Fastify = require('fastify')
 const proxy = require('@fastify/http-proxy')
 const config = require('./config')
-const { register } = require('./metrics')
+const { register, rateLimitRejections, tokensCounter } = require('./metrics')
+const { lookupApiKey } = require('./auth')
+const { consume } = require('./limiter')
+const { countMessageTokens } = require('./tokens')
 
 async function build () {
   const app = Fastify({ logger: { level: config.logLevel } })
@@ -21,13 +24,45 @@ async function build () {
     return register.metrics()
   })
 
-  // Proxy is wired with a placeholder preHandler; auth + limiter + queue land in M2/M3.
   app.register(proxy, {
     upstream: config.upstreamUrl,
     prefix: '/v1',
     proxyPayloads: false,
-    preHandler: async (request) => {
-      request.log.debug({ url: request.url }, 'proxy preHandler (stub)')
+    preHandler: async (request, reply) => {
+      const auth = request.headers.authorization
+      if (!auth || !auth.startsWith('Bearer qf_')) {
+        return reply.code(401).send({ error: 'missing_or_invalid_api_key' })
+      }
+      const keyString = auth.slice('Bearer '.length)
+      const apiKey = await lookupApiKey(keyString)
+      if (!apiKey) return reply.code(401).send({ error: 'unknown_api_key' })
+      request.qf = { apiKey, promptTokens: 0 }
+
+      let promptTokens = 0
+      const model = request.body?.model || 'gpt-4o-mini'
+      if (request.url.includes('/chat/completions') && Array.isArray(request.body?.messages)) {
+        promptTokens = countMessageTokens(request.body.messages, model)
+        request.qf.promptTokens = promptTokens
+        tokensCounter.inc({ model, direction: 'in' }, promptTokens)
+      }
+
+      const tokensToReserve = Math.max(1, promptTokens)
+      const { allowed, remaining, retryAfterMs } = await consume(apiKey.id, tokensToReserve, apiKey.tpmLimit)
+      reply.header('x-ratelimit-limit', apiKey.tpmLimit)
+      reply.header('x-ratelimit-remaining', Math.max(0, remaining))
+      if (!allowed) {
+        rateLimitRejections.inc({ api_key_id: apiKey.id })
+        reply.header('retry-after-ms', retryAfterMs)
+        return reply.code(429).send({
+          error: 'rate_limit_exceeded',
+          retryAfterMs,
+          remaining
+        })
+      }
+
+      if (config.openaiApiKey) {
+        request.headers.authorization = `Bearer ${config.openaiApiKey}`
+      }
     }
   })
 
