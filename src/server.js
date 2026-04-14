@@ -29,6 +29,10 @@ async function build () {
     return register.metrics()
   })
 
+  app.addHook('onSend', async (request, reply) => {
+    if (request.id) reply.header('x-request-id', request.id)
+  })
+
   app.register(proxy, {
     upstream: config.upstreamUrl,
     prefix: '/v1',
@@ -91,6 +95,10 @@ async function build () {
       }
     },
     replyOptions: {
+      rewriteRequestHeaders: (originalReq, headers) => ({
+        ...headers,
+        'x-request-id': originalReq.id
+      }),
       onResponse: (request, reply, res) => {
         const qf = request.qf || {}
         const model = qf.model || 'unknown'
