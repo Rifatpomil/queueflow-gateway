@@ -1,0 +1,30 @@
+{
+  "name": "queueflow-gateway",
+  "version": "0.1.0",
+  "description": "An AI gateway in front of OpenAI-compatible APIs: token-aware rate limiting, priority queueing, SSE token accounting, and Prometheus metrics.",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "loadtest": "node loadtest/scenario.js"
+  },
+  "author": "Md Rifat Alam Pomil <rifatpomil@gmail.com>",
+  "license": "MIT",
+  "dependencies": {
+    "@fastify/http-proxy": "^11.0.0",
+    "@prisma/client": "^5.22.0",
+    "bullmq": "^5.70.2",
+    "fastify": "^5.6.2",
+    "ioredis": "^5.10.0",
+    "pino": "^10.1.0",
+    "prom-client": "^15.1.3",
+    "tiktoken": "^1.0.22"
+  },
+  "devDependencies": {
+    "autocannon": "^8.0.0",
+    "prisma": "^5.22.0"
+  }
+}

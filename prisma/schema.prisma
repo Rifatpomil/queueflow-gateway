@@ -1,0 +1,35 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model ApiKey {
+  id            String       @id @default(cuid())
+  key           String       @unique
+  name          String
+  tpmLimit      Int          @default(10000)
+  priority      Int          @default(10)
+  priorityQueue Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+  logs          RequestLog[]
+}
+
+model RequestLog {
+  id               String   @id @default(cuid())
+  apiKey           ApiKey   @relation(fields: [apiKeyId], references: [id])
+  apiKeyId         String
+  model            String
+  promptTokens    Int
+  completionTokens Int
+  totalTokens      Int
+  latencyMs        Int
+  queueWaitMs      Int      @default(0)
+  status           Int
+  createdAt        DateTime @default(now())
+
+  @@index([apiKeyId, createdAt])
+}

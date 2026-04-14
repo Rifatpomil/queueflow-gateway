@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.local
+*.log
+dist/
+prisma/migrations/dev.db*
+.DS_Store
