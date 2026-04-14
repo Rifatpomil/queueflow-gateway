@@ -7,7 +7,9 @@ const { register, rateLimitRejections, tokensCounter, queueWait } = require('./m
 const { lookupApiKey } = require('./auth')
 const { consume } = require('./limiter')
 const { enqueueAndWait } = require('./queue')
-const { countMessageTokens } = require('./tokens')
+const { countMessageTokens, countString } = require('./tokens')
+const { SSETokenStream } = require('./interceptor/sse')
+const { writeLog } = require('./interceptor/log')
 
 const QUEUE_TIMEOUT_MS = Number(process.env.QUEUE_TIMEOUT_MS || 30_000)
 
@@ -53,6 +55,10 @@ async function build () {
       const { allowed, remaining, retryAfterMs } = await consume(apiKey.id, tokensToReserve, apiKey.tpmLimit)
       reply.header('x-ratelimit-limit', apiKey.tpmLimit)
       reply.header('x-ratelimit-remaining', Math.max(0, remaining))
+      request.qf.startedAt = Date.now()
+      request.qf.model = model
+      request.qf.isStream = Boolean(request.body?.stream)
+
       if (!allowed) {
         if (apiKey.priorityQueue) {
           const r = await enqueueAndWait({
@@ -82,6 +88,65 @@ async function build () {
 
       if (config.openaiApiKey) {
         request.headers.authorization = `Bearer ${config.openaiApiKey}`
+      }
+    },
+    replyOptions: {
+      onResponse: (request, reply, res) => {
+        const qf = request.qf || {}
+        const model = qf.model || 'unknown'
+        const apiKeyId = qf.apiKey?.id
+        const startedAt = qf.startedAt || Date.now()
+        const queueWaitMs = qf.queueWaitMs || 0
+        const status = res.statusCode || 0
+        const stream = res.stream
+
+        if (!apiKeyId) {
+          reply.send(stream)
+          return
+        }
+
+        if (qf.isStream) {
+          const interceptor = new SSETokenStream({ model })
+          stream.on('end', () => {
+            writeLog({
+              apiKeyId,
+              model,
+              promptTokens: qf.promptTokens || 0,
+              completionTokens: interceptor.completionTokens(),
+              latencyMs: Date.now() - startedAt,
+              queueWaitMs,
+              status
+            })
+          })
+          reply.send(stream.pipe(interceptor))
+          return
+        }
+
+        const chunks = []
+        stream.on('data', c => chunks.push(c))
+        stream.on('end', () => {
+          const buf = Buffer.concat(chunks)
+          let completionTokens = 0
+          try {
+            const obj = JSON.parse(buf.toString('utf8'))
+            if (obj?.usage?.completion_tokens != null) {
+              completionTokens = obj.usage.completion_tokens
+            } else if (obj?.choices?.[0]?.message?.content) {
+              completionTokens = countString(obj.choices[0].message.content, model)
+            }
+          } catch { /* non-JSON body, leave at 0 */ }
+          writeLog({
+            apiKeyId,
+            model,
+            promptTokens: qf.promptTokens || 0,
+            completionTokens,
+            latencyMs: Date.now() - startedAt,
+            queueWaitMs,
+            status
+          })
+          reply.send(buf)
+        })
+        stream.on('error', err => reply.send(err))
       }
     }
   })
