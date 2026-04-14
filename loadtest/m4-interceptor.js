@@ -74,7 +74,7 @@ async function main () {
   const nonStream = await send(false)
   const stream = await send(true)
 
-  await new Promise(r => setTimeout(r, 500))
+  await require('../src/interceptor/log').drain()
   const logs = await prisma.requestLog.findMany({ where: { apiKeyId: key.id }, orderBy: { createdAt: 'asc' } })
 
   console.log('nonStream:', { status: nonStream.status, bytes: nonStream.bytes })

@@ -10,6 +10,10 @@ const { enqueueAndWait } = require('./queue')
 const { countMessageTokens, countString } = require('./tokens')
 const { SSETokenStream } = require('./interceptor/sse')
 const { writeLog } = require('./interceptor/log')
+const { getStats } = require('./routes/stats')
+const fs = require('node:fs')
+const path = require('node:path')
+const DASHBOARD_HTML = fs.readFileSync(path.join(__dirname, 'routes/dashboard.html'), 'utf8')
 
 const QUEUE_TIMEOUT_MS = Number(process.env.QUEUE_TIMEOUT_MS || 30_000)
 
@@ -19,7 +23,7 @@ async function build () {
   app.get('/', async () => ({
     service: 'queueflow-gateway',
     status: 'online',
-    endpoints: { proxy: '/v1', metrics: '/metrics', health: '/healthz' }
+    endpoints: { proxy: '/v1', metrics: '/metrics', health: '/healthz', dashboard: '/dashboard', stats: '/stats' }
   }))
 
   app.get('/healthz', async () => ({ ok: true }))
@@ -27,6 +31,13 @@ async function build () {
   app.get('/metrics', async (_req, reply) => {
     reply.header('Content-Type', register.contentType)
     return register.metrics()
+  })
+
+  app.get('/stats', async () => getStats())
+
+  app.get('/dashboard', async (_req, reply) => {
+    reply.header('Content-Type', 'text/html; charset=utf-8')
+    return DASHBOARD_HTML
   })
 
   app.addHook('onSend', async (request, reply) => {

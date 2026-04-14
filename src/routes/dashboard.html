@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>queueflow-gateway</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #12161b; --border: #1e242c;
+    --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+    --ok: #3fb950; --warn: #d29922; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, Segoe UI, Roboto, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border);
+           display: flex; justify-content: space-between; align-items: baseline; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  main { padding: 20px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 11px; font-weight: 600;
+             text-transform: uppercase; color: var(--muted); letter-spacing: .6px; }
+  .metric { font-size: 26px; font-weight: 600; }
+  .metric small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .wide { grid-column: span 4; }
+  .half { grid-column: span 2; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; font-size: 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: .5px; }
+  tr:last-child td { border-bottom: none; }
+  .status-200 { color: var(--ok); }
+  .status-429, .status-504 { color: var(--warn); }
+  .status-5xx { color: var(--err); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 10px;
+          font-size: 11px; background: #1f2630; color: var(--accent); }
+  .bar { height: 6px; background: #1f2630; border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar > span { display: block; height: 100%; background: var(--accent); }
+  canvas { width: 100%; height: 120px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>queueflow-gateway</h1>
+    <div class="sub">live stats — refreshes every 2s · 5-minute window</div>
+  </div>
+  <div class="sub" id="updated">—</div>
+</header>
+
+<main id="app">
+  <div class="card"><h2>requests (5m)</h2><div class="metric" id="m-req">—</div></div>
+  <div class="card"><h2>avg latency</h2><div class="metric" id="m-lat">—<small>ms</small></div></div>
+  <div class="card"><h2>tokens in / out</h2><div class="metric" id="m-tok">—</div></div>
+  <div class="card"><h2>queue (waiting + active)</h2><div class="metric" id="m-q">—</div></div>
+
+  <div class="card wide"><h2>requests / second (last ~60s)</h2><canvas id="chart"></canvas></div>
+
+  <div class="card half">
+    <h2>api keys</h2>
+    <table><thead><tr><th>name</th><th>tpm limit</th><th>priority</th><th>tokens left</th></tr></thead>
+    <tbody id="t-keys"></tbody></table>
+  </div>
+
+  <div class="card half">
+    <h2>queue jobs</h2>
+    <table><thead><tr><th>state</th><th>count</th></tr></thead>
+    <tbody id="t-queue"></tbody></table>
+  </div>
+
+  <div class="card wide">
+    <h2>recent requests</h2>
+    <table><thead><tr><th>time</th><th>key</th><th>model</th><th>status</th><th>latency</th><th>queue wait</th><th>prompt</th><th>completion</th></tr></thead>
+    <tbody id="t-recent"></tbody></table>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id)
+const fmt = n => n == null ? '—' : Intl.NumberFormat().format(n)
+const status_cls = s => s === 200 ? 'status-200' : (s >= 500 ? 'status-5xx' : 'status-' + s)
+const history = []
+
+async function scrapeRps () {
+  const r = await fetch('/metrics').then(r => r.text())
+  const m = r.match(/^qf_request_latency_ms_count[^\n]*\s([0-9.]+)$/m)
+  return m ? Number(m[1]) : 0
+}
+
+let lastCount = null; let lastAt = null
+async function tickRps () {
+  const c = await scrapeRps()
+  const now = Date.now()
+  let rps = 0
+  if (lastCount != null) rps = Math.max(0, (c - lastCount) / ((now - lastAt) / 1000))
+  lastCount = c; lastAt = now
+  history.push(rps); if (history.length > 60) history.shift()
+  draw()
+}
+
+function draw () {
+  const c = $('chart'); const ctx = c.getContext('2d')
+  const dpr = devicePixelRatio || 1
+  c.width = c.clientWidth * dpr; c.height = 120 * dpr
+  ctx.scale(dpr, dpr)
+  const W = c.clientWidth, H = 120, pad = 6
+  ctx.clearRect(0, 0, W, H)
+  if (history.length < 2) return
+  const max = Math.max(1, ...history)
+  ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 2; ctx.beginPath()
+  history.forEach((v, i) => {
+    const x = pad + (i / (history.length - 1)) * (W - pad * 2)
+    const y = H - pad - (v / max) * (H - pad * 2)
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+  })
+  ctx.stroke()
+  ctx.fillStyle = '#8b949e'; ctx.font = '10px system-ui'
+  ctx.fillText(`peak ${max.toFixed(1)} rps`, pad, 12)
+}
+
+async function tickStats () {
+  const s = await fetch('/stats').then(r => r.json())
+  $('m-req').textContent = fmt(s.totals.requests)
+  $('m-lat').innerHTML = fmt(s.totals.avgLatencyMs) + '<small>ms</small>'
+  $('m-tok').innerHTML = `${fmt(s.totals.promptTokens)}<small>/ ${fmt(s.totals.completionTokens)}</small>`
+  $('m-q').textContent = fmt((s.queue.waiting || 0) + (s.queue.active || 0))
+
+  $('t-keys').innerHTML = s.apiKeys.map(k => {
+    const pct = Math.round((k.tokensRemaining / k.tpmLimit) * 100)
+    return `<tr><td>${k.name} ${k.priorityQueue ? '<span class="pill">queue</span>' : ''}</td>
+      <td>${fmt(k.tpmLimit)}</td><td>${k.priority}</td>
+      <td>${fmt(k.tokensRemaining)}<div class="bar"><span style="width:${pct}%"></span></div></td></tr>`
+  }).join('')
+
+  $('t-queue').innerHTML = Object.entries(s.queue)
+    .map(([k, v]) => `<tr><td>${k}</td><td>${fmt(v)}</td></tr>`).join('')
+
+  $('t-recent').innerHTML = s.recent.map(r => `
+    <tr>
+      <td>${new Date(r.createdAt).toLocaleTimeString()}</td>
+      <td>${r.apiKey}</td><td>${r.model}</td>
+      <td class="${status_cls(r.status)}">${r.status}</td>
+      <td>${r.latencyMs}ms</td>
+      <td>${r.queueWaitMs > 0 ? r.queueWaitMs + 'ms' : '—'}</td>
+      <td>${fmt(r.promptTokens)}</td><td>${fmt(r.completionTokens)}</td>
+    </tr>`).join('')
+
+  $('updated').textContent = 'updated ' + new Date().toLocaleTimeString()
+}
+
+setInterval(tickRps, 1000)
+setInterval(tickStats, 2000)
+tickRps(); tickStats()
+</script>
+</body>
+</html>

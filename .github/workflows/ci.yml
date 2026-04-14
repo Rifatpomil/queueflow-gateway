@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: queueflow
+          POSTGRES_PASSWORD: queueflow
+          POSTGRES_DB: queueflow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U queueflow"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql://queueflow:queueflow@localhost:5432/queueflow?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      UPSTREAM_URL: http://127.0.0.1:9
+      OPENAI_API_KEY: sk-fake
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - run: npx prisma migrate deploy
+      - run: node prisma/seed.js
+
+      - name: limiter test (M2)
+        run: node loadtest/m2-limiter.js
+
+      - name: queue test (M3)
+        run: node loadtest/m3-queue.js
+
+      - name: interceptor test (M4)
+        run: node loadtest/m4-interceptor.js
+
+      - name: metrics test (M5)
+        run: node loadtest/m5-metrics.js
+
+      - name: chaos — redis fail-open
+        run: node loadtest/chaos-redis.js
+
+      - name: benchmark (10s)
+        run: node loadtest/bench.js
+        env:
+          BENCH_DURATION: 10
+          BENCH_CONCURRENCY: 50
